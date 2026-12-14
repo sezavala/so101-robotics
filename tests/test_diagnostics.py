@@ -1,31 +1,80 @@
-import pytest
 from datetime import datetime
-from health.diagnostics import DiagnosticResult, ServoHealth, ResultStatus
+from itertools import product
 
-def make_diagnostic(result_status: ResultStatus) -> DiagnosticResult:
-    """Helper function to create a DiagnosticResult with the given status."""
+import pytest
+
+from health.config import FOLLOWER_CONFIG, LEADER_CONFIG
+from health.diagnostics import DiagnosticResult, ResultStatus, RobotHealth, ServoHealth
+
+# Rank outcomes independently of the branches in ServoHealth.overall_status.
+SEVERITY = {
+    ResultStatus.PASS: 0,
+    ResultStatus.UNKNOWN: 1,
+    ResultStatus.FAIL: 2,
+}
+
+CONFIGS = [
+    pytest.param(LEADER_CONFIG, id="leader"),
+    pytest.param(FOLLOWER_CONFIG, id="follower"),
+]
+
+
+def make_diagnostic(status: ResultStatus) -> DiagnosticResult:
+    """Build a synthetic result for tests that only depend on status."""
     return DiagnosticResult(
-        result=result_status,
-        reason=result_status.value,
-        timestamp=datetime.now(),
+        result=status,
+        reason=status.value,
+        timestamp=datetime(2026, 1, 1),
         value=None,
-        unit=None
+        unit=None,
     )
 
-@pytest.mark.parametrize(
-    "comm_result, volt_result, temp_result, pos_result, expected_status",
-    [
-        (ResultStatus.PASS, ResultStatus.PASS, ResultStatus.PASS, ResultStatus.PASS, ResultStatus.PASS),
-        (ResultStatus.FAIL, ResultStatus.UNKNOWN, ResultStatus.UNKNOWN, ResultStatus.UNKNOWN, ResultStatus.FAIL),
-        (ResultStatus.PASS, ResultStatus.UNKNOWN, ResultStatus.PASS, ResultStatus.PASS, ResultStatus.UNKNOWN),
-        (ResultStatus.PASS, ResultStatus.PASS, ResultStatus.FAIL, ResultStatus.PASS, ResultStatus.FAIL),
-        (ResultStatus.PASS, ResultStatus.PASS, ResultStatus.PASS, ResultStatus.UNKNOWN, ResultStatus.UNKNOWN)
-    ]
-)
-def test_overall_status(comm_result, volt_result, temp_result, pos_result, expected_status):
-    comm = make_diagnostic(comm_result)
-    volt = make_diagnostic(volt_result)
-    temp = make_diagnostic(temp_result)
-    pos = make_diagnostic(pos_result)
-    servo = ServoHealth(motor_id=1, joint_name="motor 1", communication=comm, voltage=volt, temperature=temp, position=pos)
-    assert servo.overall_status == expected_status
+
+class TestServoHealth:
+    @pytest.mark.parametrize(
+        "communication, voltage, temperature, position",
+        list(product(ResultStatus, repeat=4)),
+    )
+    def test_overall_status(self, communication, voltage, temperature, position):
+        statuses = [communication, voltage, temperature, position]
+        expected = max(statuses, key=SEVERITY.get)
+
+        servo = ServoHealth(
+            motor_id=1,
+            joint_name="motor 1",
+            communication=make_diagnostic(communication),
+            voltage=make_diagnostic(voltage),
+            temperature=make_diagnostic(temperature),
+            position=make_diagnostic(position),
+        )
+
+        assert servo.overall_status == expected
+
+
+@pytest.mark.parametrize("config", CONFIGS)
+class TestRobotHealth:
+    @pytest.fixture
+    def robot(self, config):
+        return RobotHealth(expected_motors=config)
+
+    def test_motor_config(self, robot, config):
+        assert robot.expected_motors is config
+
+    def test_servos_start_empty(self, robot):
+        assert robot.servos == {}
+
+    def test_serial_port_status(self, robot):
+        assert robot.serial_port_diagnostic.result is ResultStatus.UNKNOWN
+
+    def test_timestamp_is_set_at_creation(self, config):
+        before = datetime.now()
+        robot = RobotHealth(expected_motors=config)
+        after = datetime.now()
+
+        assert before <= robot.timestamp <= after
+
+    def test_reports_have_independent_defaults(self, robot, config):
+        second_robot = RobotHealth(expected_motors=config)
+
+        assert robot.servos is not second_robot.servos
+        assert robot.serial_port_diagnostic is not second_robot.serial_port_diagnostic

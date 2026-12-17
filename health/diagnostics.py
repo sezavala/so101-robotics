@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
+
 from health.config import MotorConfig
 
 
@@ -43,14 +44,28 @@ class ServoHealth:
     @property
     def overall_status(self) -> ResultStatus:
         """Compute the current status from the recorded checks."""
-        statuses = (self.communication.result, self.voltage.result, self.temperature.result, self.position.result)
+        statuses = (
+            self.communication.result,
+            self.voltage.result,
+            self.temperature.result,
+            self.position.result,
+        )
         # A timeout can leave every measurement UNKNOWN. Preserve the communication failure.
         if ResultStatus.FAIL in statuses:
             return ResultStatus.FAIL
-        elif ResultStatus.UNKNOWN in statuses:
+        if ResultStatus.UNKNOWN in statuses:
             return ResultStatus.UNKNOWN
-        else:
-            return ResultStatus.PASS
+        return ResultStatus.PASS
+
+
+def _unchecked_serial_port() -> DiagnosticResult:
+    return DiagnosticResult(
+        result=ResultStatus.UNKNOWN,
+        reason="Serial port diagnostic not performed",
+        timestamp=datetime.now(),
+        value=None,
+        unit=None,
+    )
 
 
 @dataclass
@@ -62,13 +77,34 @@ class RobotHealth:
 
     The report timestamp marks creation. Each check carries its own timestamp.
     """
+
     expected_motors: dict[int, MotorConfig] = field(default_factory=dict)
     servos: dict[int, ServoHealth] = field(default_factory=dict)
-    serial_port_diagnostic: DiagnosticResult = field(default_factory=lambda: DiagnosticResult(
-        result=ResultStatus.UNKNOWN,
-        reason="Serial port diagnostic not performed",
-        timestamp=datetime.now(),
-        value=None,
-        unit=None
-    ))
+    serial_port_diagnostic: DiagnosticResult = field(default_factory=_unchecked_serial_port)
     timestamp: datetime = field(default_factory=datetime.now)
+
+    @property
+    def overall_status(self) -> ResultStatus:
+        """Give confirmed failures priority over incomplete checks."""
+        port_status = self.serial_port_diagnostic.result
+        if port_status is ResultStatus.FAIL:
+            return ResultStatus.FAIL
+
+        unexpected_ids = self.servos.keys() - self.expected_motors.keys()
+        if unexpected_ids:
+            return ResultStatus.FAIL
+
+        # Keep checking after an unknown result in case a later motor failed.
+        servo_status = ResultStatus.PASS
+        for servo in self.servos.values():
+            status = servo.overall_status
+            if status is ResultStatus.FAIL:
+                return ResultStatus.FAIL
+            if status is ResultStatus.UNKNOWN:
+                servo_status = ResultStatus.UNKNOWN
+
+        missing_ids = self.expected_motors.keys() - self.servos.keys()
+        if not self.expected_motors or missing_ids or port_status is ResultStatus.UNKNOWN:
+            return ResultStatus.UNKNOWN
+
+        return servo_status

@@ -30,6 +30,29 @@ def make_diagnostic(status: ResultStatus) -> DiagnosticResult:
     )
 
 
+def make_servo(motor_id: int, desired_result: ResultStatus) -> ServoHealth:
+    """Build a servo with a predictable overall status for robot-level tests."""
+    # Each row follows the order communication, voltage, temperature, position.
+    passed = ResultStatus.PASS
+    unknown = ResultStatus.UNKNOWN
+    result_map = {
+        ResultStatus.FAIL: (unknown, ResultStatus.FAIL, unknown, passed),
+        ResultStatus.UNKNOWN: (unknown, passed, passed, passed),
+        ResultStatus.PASS: (passed, passed, passed, passed),
+    }
+
+    comm, volt, temp, pos = result_map[desired_result]
+
+    return ServoHealth(
+        motor_id=motor_id,
+        joint_name="test_joint",
+        communication=make_diagnostic(comm),
+        voltage=make_diagnostic(volt),
+        temperature=make_diagnostic(temp),
+        position=make_diagnostic(pos),
+    )
+
+
 class TestServoHealth:
     @pytest.mark.parametrize(
         "communication, voltage, temperature, position",
@@ -78,3 +101,12 @@ class TestRobotHealth:
 
         assert robot.servos is not second_robot.servos
         assert robot.serial_port_diagnostic is not second_robot.serial_port_diagnostic
+
+    @pytest.mark.parametrize("desired_result", list(ResultStatus))
+    def test_overall_status(self, robot, config, desired_result):
+        robot.serial_port_diagnostic.result = ResultStatus.PASS
+
+        for motor_id in config:
+            robot.servos[motor_id] = make_servo(motor_id, desired_result)
+
+        assert robot.overall_status == desired_result

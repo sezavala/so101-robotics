@@ -4,9 +4,18 @@ A Python project for diagnosing and monitoring SO-101 leader and follower arms.
 The first milestone is a read-only health checker that can explain which checks
 failed and which still need data.
 
-**Current status:** The library evaluates reports in memory. It includes expected
-motor configurations for both arms and a hardware-free test suite. It does not
-yet open a serial port, poll motors, or provide a CLI or dashboard.
+## Current status
+
+The library models individual motor reads and computes servo and arm health
+from recorded diagnostic results. The two layers are tested separately.
+Converting observations into reports and reading physical motors are next.
+
+| Capability | Evidence |
+| --- | --- |
+| Controller identification | Both USB serial identifiers stayed stable in a manual Linux reconnect test, even as the device numbers swapped. |
+| Hardware observations | Immutable records represent successful, failed, and skipped readings. |
+| Diagnostic reports | In-memory rules prioritize confirmed failures over missing information. |
+| Live readings | Servo responses, joint mapping, and readings from assembled arms remain unverified. |
 
 ## Run the tests
 
@@ -30,6 +39,52 @@ collection, disable third-party plugin discovery for this run.
 ```bash
 python -m pytest --disable-plugin-autoload -q
 ```
+
+## Inspect a partial read
+
+This synthetic example models a connection lost during a temperature request.
+Voltage arrived earlier in the same attempt. The position request never started.
+The example runs without a controller.
+
+```python
+from datetime import UTC, datetime
+
+from hardware.models import (
+    CommunicationError,
+    ConnectionState,
+    Measurement,
+    MotorObservation,
+)
+
+lost = CommunicationError.CONNECTION_LOST
+skipped = CommunicationError.NOT_ATTEMPTED
+
+observation = MotorObservation(
+    motor_id=3,
+    connection_state=ConnectionState.DISCONNECTED,
+    communication_error=lost,
+    timestamp=datetime(2026, 12, 22, 12, 0, tzinfo=UTC),
+    duration_ms=5.0,
+    voltage=Measurement(11.9, "V", None, 2.0),
+    temperature=Measurement(None, "°C", lost, None),
+    position=Measurement(None, None, skipped, None),
+)
+
+print(observation.voltage.value)       # 11.9
+print(observation.temperature.error.value)  # CONNECTION_LOST
+print(observation.position.error.value)     # NOT_ATTEMPTED
+```
+
+### Recording conventions for the adapter
+
+- Record the observation start in UTC. Use a monotonic clock for elapsed time.
+- Keep response latency in `Measurement.latency_ms` and total time spent on
+  the motor read in `MotorObservation.duration_ms`. A timeout contributes to
+  duration even when no response latency exists.
+- Preserve only values acquired during this attempt. Never copy a previous
+  reading into a gap. A skipped measurement can retain its unit.
+- If disconnected before the attempt, record `NOT_CONNECTED` with no readings
+  or timing. Reconnection must be explicit.
 
 ## Try a synthetic report
 
@@ -79,18 +134,35 @@ Use `None` for a missing measurement so a real zero stays distinguishable.
 
 | File | Responsibility |
 | --- | --- |
+| [hardware/models.py](hardware/models.py) | Connection state, communication errors, individual measurements, and motor observations |
 | [health/config.py](health/config.py) | Motor IDs, joint names, models, and gear reductions for each arm |
 | [health/diagnostics.py](health/diagnostics.py) | Diagnostic records and status calculations for servos and robots |
 | [tests/test_config.py](tests/test_config.py) | Inventory checks and motor configuration immutability |
 | [tests/test_diagnostics.py](tests/test_diagnostics.py) | All 81 servo status combinations, report initialization, and uniform robot status cases |
+| [tests/test_hardware_models.py](tests/test_hardware_models.py) | Validation of missing values, timing, disconnections, and partial reads |
+
+## Next milestone: read one joint
+
+Start with a simulated leader position read. Test a valid value of zero, a
+timeout, and a disconnected adapter before using the physical arm. A successful
+physical check should identify the controller and motor, capture a fresh raw
+position with documented units and timing, and close without changing motor
+state. Keep raw readings separate from calibrated joint angles.
+
+Before powered checks, confirm each arm's hardware variants, wiring, supply
+ratings, and polarity. Review the entire connection lifecycle for writes.
+In [LeRobot 0.7.1](https://github.com/huggingface/lerobot/blob/v0.7.1/src/lerobot/motors/motors_bus.py),
+the default bus disconnect attempts to disable torque. A read-only adapter
+must explicitly avoid this side effect.
 
 ## Roadmap
 
-1. Expand robot-level tests to cover mixed outcomes, incomplete inventories, and serial failures.
-2. Add a read-only hardware adapter and a one-shot diagnostic CLI.
-3. Record timestamped telemetry and visualize it in a monitoring dashboard.
-4. Test joint mapping and command limits with a simulated follower before supervised physical integration.
-5. Collect episodes for dataset validation and robot learning experiments.
+1. Extend reads to both arms and supported measurements. Add a diagnostic CLI
+   and regression tests for mixed statuses, missing IDs, and communication faults.
+2. Verify joint mapping and limits, then calibrate and test supervised teleoperation.
+3. Record timestamped joint telemetry with session metadata, units, and missing
+   data markers. Export a reproducible sample for Data Doctor.
+4. Build a monitoring dashboard and collect demonstrations for robot learning.
 
 Passing synthetic tests establishes software behavior only. It does not verify
 hardware compatibility, calibration, or readiness for motion.
